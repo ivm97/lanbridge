@@ -83,9 +83,6 @@ func (o *Options) validate() error {
 	if o.DataDir == "" {
 		return ErrMissingDataDir
 	}
-	if o.Interface == "" {
-		return ErrMissingInterface
-	}
 	if o.Address == "" {
 		return ErrMissingAddress
 	}
