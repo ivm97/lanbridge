@@ -71,3 +71,30 @@ func (o Options) withDefaults() Options {
 	}
 	return o
 }
+
+// Options validate.
+//
+//	DataDir    string
+//	Interface  string
+//	Address    string
+//	MTU        int
+//	ListenPort int
+func (o *Options) validate() error {
+	if o.DataDir == "" {
+		return ErrMissingDataDir
+	}
+	if o.Interface == "" {
+		return ErrMissingInterface
+	}
+	if o.Address == "" {
+		return ErrMissingAddress
+	}
+	if o.MTU < 576 || o.MTU > 9000 {
+		return ErrInvalidMTU
+	}
+	if o.ListenPort < 1 || o.ListenPort > 65535 {
+		return ErrInvalidListenPort
+	}
+
+	return nil
+}
