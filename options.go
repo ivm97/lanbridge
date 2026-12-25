@@ -1,5 +1,7 @@
 package lanbridge
 
+import "net"
+
 // Default data
 const (
 	defaultInterface  = "lanbridge0"
@@ -84,6 +86,20 @@ func (o *Options) validate() error {
 	}
 	if o.Address == "" {
 		return ErrMissingAddress
+	}
+	if ip, netIp, err := net.ParseCIDR(o.Address); err != nil {
+		return ErrInvalidAddress
+	} else {
+		ones, bits := netIp.Mask.Size()
+		if ones < 16 || ones > 30 {
+			return ErrInvalidAddress
+		}
+		if !netIp.Contains(ip) {
+			return ErrInvalidAddress
+		}
+		if bits != 32 {
+			return ErrInvalidAddress
+		}
 	}
 	if o.MTU < 576 || o.MTU > 9000 {
 		return ErrInvalidMTU
