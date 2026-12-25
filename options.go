@@ -75,7 +75,6 @@ func (o Options) withDefaults() Options {
 // Options validate.
 //
 //	DataDir    string
-//	Interface  string
 //	Address    string
 //	MTU        int
 //	ListenPort int
