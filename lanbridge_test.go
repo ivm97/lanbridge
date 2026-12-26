@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func testOptions(t *testing.T) Options {
@@ -84,14 +85,27 @@ func TestStartAfterStop(t *testing.T) {
 	}
 }
 
-func TestStartCancelStopsRuntimeContext(t *testing.T) {
+func TestStartCancelStopsEngine(t *testing.T) {
 	eng := New(testOptions(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	startOrSkip(t, eng, ctx)
 	t.Cleanup(func() { _ = eng.Stop() })
 
 	cancel()
-	if eng.ctx == nil || eng.ctx.Err() == nil {
-		t.Fatal("runtime context was not canceled")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		err := eng.Start(context.Background())
+		if err == nil {
+			if stopErr := eng.Stop(); stopErr != nil {
+				t.Fatal(stopErr)
+			}
+			return
+		}
+		if !errors.Is(err, ErrAlreadyStarted) {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
+	t.Fatal("engine did not stop after context cancel")
 }

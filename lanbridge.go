@@ -10,6 +10,7 @@ import (
 // Engine runs the virtual LAN runtime.
 type Engine struct {
 	mu      sync.Mutex
+	wg      sync.WaitGroup
 	opts    Options
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -41,21 +42,12 @@ func (e *Engine) Start(ctx context.Context) error {
 	}
 
 	e.started = true
+	context.AfterFunc(e.ctx, func() {
+		_ = e.shutdown(false)
+	})
 	return nil
 }
 
 func (e *Engine) Stop() error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if !e.started {
-		return ErrNotStarted
-	}
-
-	if err := e.close(); err != nil {
-		return err
-	}
-
-	return nil
-
+	return e.shutdown(true)
 }

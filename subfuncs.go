@@ -7,6 +7,20 @@ import (
 	"github.com/ivm97/lanbridge/internal/tun"
 )
 
+func (e *Engine) shutdown(fromStop bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if !e.started {
+		if fromStop {
+			return ErrNotStarted
+		}
+		return nil
+	}
+
+	return e.close()
+}
+
 func (e *Engine) close() error {
 	if e.cancel != nil {
 		e.cancel()
@@ -15,17 +29,19 @@ func (e *Engine) close() error {
 	e.started = false
 	e.cancel, e.ctx = nil, nil
 
-	if err := e.dev.Close(); err != nil {
-		return err
+	var closeErr error
+	if e.dev != nil {
+		closeErr = e.dev.Close()
+		e.dev = nil
 	}
 
-	return nil
+	e.wg.Wait()
+	return closeErr
 }
 
 func (e *Engine) open(ctx context.Context) error {
 	e.ctx, e.cancel = context.WithCancel(ctx)
 
-	//Open tunnel.
 	dev, err := tun.Open(e.opts.Interface, e.opts.MTU)
 	if err != nil {
 		e.cancel()
@@ -34,14 +50,38 @@ func (e *Engine) open(ctx context.Context) error {
 	}
 
 	if err := dev.Configurate(e.opts.Address); err != nil {
-		_ = dev.Close() //Close interface
+		_ = dev.Close()
 		e.cancel()
 		e.cancel, e.ctx = nil, nil
 		return fmt.Errorf("%w: %w", ErrTUNConfig, err)
 	}
 
-	//Hehe boi...
 	e.dev = dev
 
+	e.wg.Add(1)
+	go func(dev *tun.Device) {
+		defer e.wg.Done()
+		e.readTUN(dev)
+	}(dev)
+
 	return nil
+}
+
+func (e *Engine) readTUN(dev *tun.Device) {
+	rb := newTUNReadBuf(dev.BatchSize(), e.opts.MTU)
+
+	for {
+		n, err := dev.Read(rb.bufs, rb.sizes, rb.offset)
+		if err != nil {
+			return
+		}
+
+		for i := 0; i < n; i++ {
+			packet := rb.packet(i)
+			if packet == nil {
+				continue
+			}
+			_ = packet
+		}
+	}
 }
