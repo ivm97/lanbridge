@@ -17,6 +17,14 @@ func testOptions(t *testing.T) Options {
 	)
 }
 
+func hostOptions(t *testing.T) Options {
+	t.Helper()
+	return NewOptions(
+		WithDataDir(t.TempDir()),
+		WithAddress("10.77.0.1/16"),
+	)
+}
+
 func startOrSkip(t *testing.T, eng *Engine, ctx context.Context) {
 	t.Helper()
 	err := eng.Start(ctx)
@@ -218,7 +226,7 @@ func TestReadUDPLearnsPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	eng := New(testOptions(t))
+	eng := New(hostOptions(t))
 	doneRead := make(chan struct{})
 	go func() {
 		_ = eng.readUDP(context.Background(), nil, conn, 1380)
@@ -241,7 +249,7 @@ func TestReadUDPLearnsPeer(t *testing.T) {
 	want := client.LocalAddr().(*net.UDPAddr).AddrPort()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if eng.peerAddr() == want {
+		if eng.hasPeer(want) {
 			_ = conn.Close()
 			<-doneRead
 			return
@@ -251,7 +259,7 @@ func TestReadUDPLearnsPeer(t *testing.T) {
 
 	_ = conn.Close()
 	<-doneRead
-	t.Fatalf("peer = %v, want %v", eng.peerAddr(), want)
+	t.Fatalf("peer not learned: %v", eng.peerSnapshots())
 }
 
 func TestReadUDPIgnoresInvalidPacketForPeer(t *testing.T) {
@@ -294,10 +302,10 @@ func TestReadUDPIgnoresInvalidPacketForPeer(t *testing.T) {
 		t.Fatal("expected drop event")
 	}
 
-	if eng.peerAddr().IsValid() {
+	if len(eng.peerSnapshots()) != 0 {
 		_ = conn.Close()
 		<-doneRead
-		t.Fatalf("peer learned from invalid packet: %v", eng.peerAddr())
+		t.Fatalf("peer learned from invalid packet: %v", eng.peerSnapshots())
 	}
 
 	_ = conn.Close()
@@ -360,7 +368,7 @@ func TestReadUDPLearnsPeerFromKeepalive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	eng := New(testOptions(t))
+	eng := New(hostOptions(t))
 	doneRead := make(chan struct{})
 	go func() {
 		_ = eng.readUDP(context.Background(), nil, conn, 1380)
@@ -382,8 +390,7 @@ func TestReadUDPLearnsPeerFromKeepalive(t *testing.T) {
 	want := client.LocalAddr().(*net.UDPAddr).AddrPort()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		peer, lastSeen := eng.peerState()
-		if peer == want && !lastSeen.IsZero() {
+		if eng.hasPeer(want) {
 			st := eng.Status()
 			if !st.PeerAlive {
 				_ = conn.Close()
@@ -399,7 +406,7 @@ func TestReadUDPLearnsPeerFromKeepalive(t *testing.T) {
 
 	_ = conn.Close()
 	<-doneRead
-	t.Fatalf("peer = %v, want %v", eng.peerAddr(), want)
+	t.Fatalf("peer not learned: %v", eng.peerSnapshots())
 }
 
 func TestWaitAfterStop(t *testing.T) {

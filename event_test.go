@@ -128,7 +128,7 @@ func TestKeepaliveWriteErrorEmitsEvent(t *testing.T) {
 	defer cancel()
 
 	peer := netip.MustParseAddrPort("127.0.0.1:9")
-	eng.setPeer(peer)
+	eng.addPeer(peer)
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -149,11 +149,13 @@ func TestPeerTimeoutEmitsEvent(t *testing.T) {
 	events, cancel := eng.Subscribe()
 	defer cancel()
 
-	peer := netip.MustParseAddrPort("127.0.0.1:9")
+	addr := netip.MustParseAddrPort("127.0.0.1:9")
 	eng.peerMu.Lock()
-	eng.peer = peer
-	eng.lastSeen = time.Now().Add(-peerTimeout - time.Second)
-	eng.peerLive = true
+	eng.peers[addr] = &peer{
+		endpoint: addr,
+		lastSeen: time.Now().Add(-peerTimeout - time.Second),
+		live:     true,
+	}
 	eng.peerMu.Unlock()
 
 	eng.notePeerTimeout()

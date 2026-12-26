@@ -12,6 +12,7 @@ type Status struct {
 	PeerReady   bool
 	PeerAlive   bool
 	LastSeen    time.Time
+	Peers       []PeerStatus
 	PacketsIn   uint64
 	PacketsOut  uint64
 	Drops       uint64
@@ -33,12 +34,19 @@ func (e *Engine) Status() Status {
 	}
 	e.mu.Unlock()
 
-	peer, lastSeen := e.peerState()
-	if peer.IsValid() {
-		st.Peer = peer.String()
+	st.Peers = e.peerSnapshots()
+	if len(st.Peers) > 0 {
+		st.Peer = st.Peers[0].Endpoint
 		st.PeerReady = true
-		st.LastSeen = lastSeen
-		st.PeerAlive = !lastSeen.IsZero() && time.Since(lastSeen) <= peerTimeout
+		st.LastSeen = st.Peers[0].LastSeen
+		for _, p := range st.Peers {
+			if p.Alive {
+				st.PeerAlive = true
+			}
+			if p.LastSeen.After(st.LastSeen) {
+				st.LastSeen = p.LastSeen
+			}
+		}
 	}
 
 	st.PacketsIn = e.packetsIn.Load()

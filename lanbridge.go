@@ -6,7 +6,6 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/ivm97/lanbridge/internal/tun"
 	"golang.org/x/sync/errgroup"
@@ -24,10 +23,11 @@ type Engine struct {
 	started   bool
 	dev       *tun.Device
 	conn      *net.UDPConn
-	peer      netip.AddrPort
-	lastSeen  time.Time
-	peerLive  bool
+	uplink    netip.AddrPort
+	peers     map[netip.AddrPort]*peer
+	vips      map[netip.Addr]netip.AddrPort
 	local     net.IP
+	prefix    netip.Prefix
 	iface     string
 	bus       *eventBus // runtime errors and diagnostics for GUI/logs; not a stop switch
 	ready     chan struct{}
@@ -42,8 +42,10 @@ type Engine struct {
 // New creates an Engine with the given options.
 func New(opts Options) *Engine {
 	return &Engine{
-		opts: opts,
-		bus:  newEventBus(defaultEventBuffer),
+		opts:  opts,
+		bus:   newEventBus(defaultEventBuffer),
+		peers: make(map[netip.AddrPort]*peer),
+		vips:  make(map[netip.Addr]netip.AddrPort),
 	}
 }
 

@@ -48,8 +48,10 @@ func (e *Engine) close() error {
 
 	e.started = false
 	e.cancel = nil
-	e.setPeer(netip.AddrPort{})
+	e.clearPeers()
+	e.uplink = netip.AddrPort{}
 	e.local = nil
+	e.prefix = netip.Prefix{}
 	e.iface = ""
 
 	var closeErr error
@@ -98,23 +100,34 @@ func (e *Engine) open(ctx context.Context) error {
 			e.cancel, e.ctx, e.group, e.done, e.ready = nil, nil, nil, nil, nil
 			return fmt.Errorf("%w: %w", ErrPeerResolve, err)
 		}
-		e.setPeer(peer)
+		e.uplink = peer
+		e.addPeer(peer)
 	}
 
-	ip, _, err := net.ParseCIDR(e.opts.Address)
+	ip, ipNet, err := net.ParseCIDR(e.opts.Address)
 	if err != nil {
 		e.cancel()
 		e.cancel, e.ctx, e.group, e.done, e.ready = nil, nil, nil, nil, nil
 		return ErrInvalidAddress
 	}
 	e.local = ip
+	if prefix, err := netip.ParsePrefix(e.opts.Address); err == nil {
+		e.prefix = prefix
+	} else if ipNet != nil {
+		ones, _ := ipNet.Mask.Size()
+		if addr, ok := netip.AddrFromSlice(ip.To16()); ok {
+			e.prefix = netip.PrefixFrom(addr.Unmap(), ones)
+		}
+	}
 
 	dev, err := tun.Open(e.opts.Interface, e.opts.MTU)
 	if err != nil {
 		e.cancel()
 		e.cancel, e.ctx, e.group, e.done, e.ready = nil, nil, nil, nil, nil
-		e.setPeer(netip.AddrPort{})
+		e.clearPeers()
+		e.uplink = netip.AddrPort{}
 		e.local = nil
+		e.prefix = netip.Prefix{}
 		return fmt.Errorf("%w: %w", ErrTUNOpen, err)
 	}
 
@@ -122,8 +135,10 @@ func (e *Engine) open(ctx context.Context) error {
 		closeErr := dev.Close()
 		e.cancel()
 		e.cancel, e.ctx, e.group, e.done, e.ready = nil, nil, nil, nil, nil
-		e.setPeer(netip.AddrPort{})
+		e.clearPeers()
+		e.uplink = netip.AddrPort{}
 		e.local = nil
+		e.prefix = netip.Prefix{}
 		if closeErr != nil {
 			err = errors.Join(err, closeErr)
 		}
@@ -171,63 +186,6 @@ func resolvePeer(peer string) (netip.AddrPort, error) {
 	return addr.AddrPort(), nil
 }
 
-func (e *Engine) peerAddr() netip.AddrPort {
-	peer, _ := e.peerState()
-	return peer
-}
-
-func (e *Engine) peerState() (netip.AddrPort, time.Time) {
-	e.peerMu.Lock()
-	defer e.peerMu.Unlock()
-	return e.peer, e.lastSeen
-}
-
-func (e *Engine) setPeer(addr netip.AddrPort) {
-	e.peerMu.Lock()
-	e.peer = addr
-	if !addr.IsValid() {
-		e.lastSeen = time.Time{}
-		e.peerLive = false
-	}
-	e.peerMu.Unlock()
-}
-
-func (e *Engine) touchPeer(addr netip.AddrPort) {
-	if !addr.IsValid() {
-		return
-	}
-
-	e.peerMu.Lock()
-	prev := e.peer
-	wasLive := e.peerLive
-	e.peer = addr
-	e.lastSeen = time.Now()
-	e.peerLive = true
-	e.peerMu.Unlock()
-
-	if !prev.IsValid() || prev != addr {
-		e.emit(LevelInfo, SourcePeer, "ready", nil, addr)
-		return
-	}
-	if !wasLive {
-		e.emit(LevelInfo, SourcePeer, "alive", nil, addr)
-	}
-}
-
-// notePeerTimeout reports a silent peer on the bus. The engine keeps running.
-func (e *Engine) notePeerTimeout() {
-	e.peerMu.Lock()
-	if !e.peerLive || e.lastSeen.IsZero() || time.Since(e.lastSeen) <= peerTimeout {
-		e.peerMu.Unlock()
-		return
-	}
-	peer := e.peer
-	e.peerLive = false
-	e.peerMu.Unlock()
-
-	e.emit(LevelWarn, SourcePeer, "timeout", ErrPeerTimeout, peer)
-}
-
 func (e *Engine) keepAlive(ctx context.Context, conn *net.UDPConn) error {
 	if conn == nil || ctx == nil {
 		return nil
@@ -253,13 +211,66 @@ func (e *Engine) keepAlive(ctx context.Context, conn *net.UDPConn) error {
 }
 
 func (e *Engine) sendKeepalive(ctx context.Context, conn *net.UDPConn) {
-	peer := e.peerAddr()
-	if !peer.IsValid() {
+	for _, peer := range e.peerList() {
+		if _, err := conn.WriteToUDPAddrPort([]byte{frameKeepalive}, peer); err != nil {
+			e.noteWriteError(ctx, SourceUDP, "keepalive", err, peer)
+		}
+	}
+}
+
+func (e *Engine) sendPacket(ctx context.Context, conn *net.UDPConn, peer netip.AddrPort, pkt []byte, buf []byte) bool {
+	if !peer.IsValid() || len(pkt) == 0 {
+		return false
+	}
+	if len(buf) < 1+len(pkt) {
+		buf = make([]byte, 1+len(pkt))
+	}
+	buf[0] = frameData
+	copy(buf[1:], pkt)
+	if _, err := conn.WriteToUDPAddrPort(buf[:1+len(pkt)], peer); err != nil {
+		e.noteWriteError(ctx, SourceUDP, "write", err, peer)
+		return false
+	}
+	e.packetsOut.Add(1)
+	return true
+}
+
+func (e *Engine) writeTUN(ctx context.Context, dev *tun.Device, pkt []byte, out []byte, from netip.AddrPort) {
+	if dev == nil {
 		return
 	}
-	if _, err := conn.WriteToUDPAddrPort([]byte{frameKeepalive}, peer); err != nil {
-		e.noteWriteError(ctx, SourceUDP, "keepalive", err, peer)
+	copy(out[tunReadOffset:], pkt)
+	if _, err := dev.Write([][]byte{out[:tunReadOffset+len(pkt)]}, tunReadOffset); err != nil {
+		e.noteWriteError(ctx, SourceTUN, "write", err, from)
+		return
 	}
+	e.packetsIn.Add(1)
+}
+
+func (e *Engine) forwardPacket(ctx context.Context, conn *net.UDPConn, pkt []byte, from netip.AddrPort) {
+	dstIP, ok := ipDst(pkt)
+	if !ok {
+		return
+	}
+	dst, _ := netip.AddrFromSlice(dstIP)
+	dst = dst.Unmap()
+
+	if lanBroadcast(dstIP, e.prefix) {
+		for _, peer := range e.peerList() {
+			if peer == from {
+				continue
+			}
+			e.sendPacket(ctx, conn, peer, pkt, nil)
+		}
+		return
+	}
+
+	peer := e.peerByVIP(dst)
+	if !peer.IsValid() || peer == from {
+		e.drop(SourceUDP, "unknown destination", from)
+		return
+	}
+	e.sendPacket(ctx, conn, peer, pkt, nil)
 }
 
 func (e *Engine) noteWriteError(ctx context.Context, source, msg string, err error, peer netip.AddrPort) {
@@ -318,19 +329,33 @@ func (e *Engine) readTUN(ctx context.Context, dev *tun.Device, conn *net.UDPConn
 				continue
 			}
 
-			peer := e.peerAddr()
-			if !peer.IsValid() {
-				e.drops.Add(1)
+			if e.hub() {
+				if lanBroadcast(dst, e.prefix) {
+					peers := e.peerList()
+					if len(peers) == 0 {
+						e.drops.Add(1)
+						continue
+					}
+					for _, peer := range peers {
+						e.sendPacket(ctx, conn, peer, pkt, send)
+					}
+					continue
+				}
+				vip, _ := netip.AddrFromSlice(dst)
+				peer := e.peerByVIP(vip.Unmap())
+				if !peer.IsValid() {
+					e.drops.Add(1)
+					continue
+				}
+				e.sendPacket(ctx, conn, peer, pkt, send)
 				continue
 			}
 
-			send[0] = frameData
-			copied := copy(send[1:], pkt)
-			if _, err := conn.WriteToUDPAddrPort(send[:1+copied], peer); err != nil {
-				e.noteWriteError(ctx, SourceUDP, "write", err, peer)
+			if !e.uplink.IsValid() {
+				e.drops.Add(1)
 				continue
 			}
-			e.packetsOut.Add(1)
+			e.sendPacket(ctx, conn, e.uplink, pkt, send)
 		}
 	}
 }
@@ -367,27 +392,31 @@ func (e *Engine) readUDP(ctx context.Context, dev *tun.Device, conn *net.UDPConn
 				e.drop(SourceUDP, "invalid keepalive", addr)
 				continue
 			}
-			e.touchPeer(addr)
+			e.touchPeer(addr, netip.Addr{})
 		case frameData:
 			pkt := buf[1:n]
 			if len(pkt) == 0 || len(pkt) > mtu {
 				e.drop(SourceUDP, "invalid packet", addr)
 				continue
 			}
-			if _, ok := ipDst(pkt); !ok {
+			srcIP, dstIP, ok := ipSrcDst(pkt)
+			if !ok {
 				e.drop(SourceUDP, "invalid packet", addr)
 				continue
 			}
-			e.touchPeer(addr)
-			if dev == nil {
+			src, _ := netip.AddrFromSlice(srcIP)
+			if !e.touchPeer(addr, src.Unmap()) {
 				continue
 			}
-			copy(out[tunReadOffset:], pkt)
-			if _, err := dev.Write([][]byte{out[:tunReadOffset+len(pkt)]}, tunReadOffset); err != nil {
-				e.noteWriteError(ctx, SourceTUN, "write", err, addr)
-				continue
+
+			local := e.local != nil && dstIP.Equal(e.local)
+			bcast := lanBroadcast(dstIP, e.prefix)
+			if local || bcast || !e.hub() {
+				e.writeTUN(ctx, dev, pkt, out, addr)
 			}
-			e.packetsIn.Add(1)
+			if e.hub() && (bcast || !local) {
+				e.forwardPacket(ctx, conn, pkt, addr)
+			}
 		default:
 			e.drop(SourceUDP, "unknown frame", addr)
 		}

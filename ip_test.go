@@ -2,6 +2,7 @@ package lanbridge
 
 import (
 	"net"
+	"net/netip"
 	"testing"
 )
 
@@ -42,6 +43,22 @@ func TestIPDstIPv6(t *testing.T) {
 	}
 	if !dst.Equal(want) {
 		t.Fatalf("dst = %v", dst)
+	}
+}
+
+func TestLANBroadcast(t *testing.T) {
+	prefix := netip.MustParsePrefix("10.77.0.0/16")
+	if !lanBroadcast(net.IPv4bcast, prefix) {
+		t.Fatal("expected limited broadcast")
+	}
+	if !lanBroadcast(net.IPv4(10, 77, 255, 255), prefix) {
+		t.Fatal("expected directed broadcast")
+	}
+	if !lanBroadcast(net.IPv4(239, 1, 2, 3), prefix) {
+		t.Fatal("expected multicast")
+	}
+	if lanBroadcast(net.IPv4(10, 77, 0, 2), prefix) {
+		t.Fatal("unicast treated as broadcast")
 	}
 }
 
