@@ -261,6 +261,8 @@ func TestReadUDPIgnoresInvalidPacketForPeer(t *testing.T) {
 	}
 
 	eng := New(testOptions(t))
+	events, cancel := eng.Subscribe()
+	defer cancel()
 	doneRead := make(chan struct{})
 	go func() {
 		_ = eng.readUDP(context.Background(), nil, conn, 1380)
@@ -278,7 +280,19 @@ func TestReadUDPIgnoresInvalidPacketForPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = client.Close()
-	time.Sleep(50 * time.Millisecond)
+
+	select {
+	case ev := <-events:
+		if !errors.Is(ev.Err, ErrPacketDrop) {
+			_ = conn.Close()
+			<-doneRead
+			t.Fatalf("event = %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		_ = conn.Close()
+		<-doneRead
+		t.Fatal("expected drop event")
+	}
 
 	if eng.peerAddr().IsValid() {
 		_ = conn.Close()

@@ -17,4 +17,8 @@ var (
 	ErrUDPListen         = errors.New("lanbridge: failed to listen udp")
 	ErrTUNRead           = errors.New("lanbridge: failed to read tun")
 	ErrUDPRead           = errors.New("lanbridge: failed to read udp")
+	ErrTUNWrite          = errors.New("lanbridge: failed to write tun")
+	ErrUDPWrite          = errors.New("lanbridge: failed to write udp")
+	ErrPacketDrop        = errors.New("lanbridge: packet dropped")
+	ErrPeerTimeout       = errors.New("lanbridge: peer timeout")
 )
