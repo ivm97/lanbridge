@@ -10,7 +10,6 @@ var (
 	ErrInvalidAddress    = errors.New("lanbridge: invalid address")
 	ErrInvalidMTU        = errors.New("lanbridge: invalid mtu")
 	ErrInvalidListenPort = errors.New("lanbridge: invalid listen port")
-	ErrMissingPeer       = errors.New("lanbridge: peer is required")
 	ErrInvalidPeer       = errors.New("lanbridge: invalid peer")
 	ErrPeerResolve       = errors.New("lanbridge: failed to resolve peer")
 	ErrTUNOpen           = errors.New("lanbridge: failed to open tun")

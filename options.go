@@ -114,11 +114,10 @@ func (o *Options) validate() error {
 	if o.ListenPort < 1 || o.ListenPort > 65535 {
 		return ErrInvalidListenPort
 	}
-	if o.Peer == "" {
-		return ErrMissingPeer
-	}
-	if err := validatePeer(o.Peer); err != nil {
-		return err
+	if o.Peer != "" {
+		if err := validatePeer(o.Peer); err != nil {
+			return err
+		}
 	}
 
 	return nil

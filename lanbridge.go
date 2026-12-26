@@ -12,6 +12,7 @@ import (
 // Engine runs the virtual LAN runtime.
 type Engine struct {
 	mu      sync.Mutex
+	peerMu  sync.Mutex
 	wg      sync.WaitGroup
 	opts    Options
 	ctx     context.Context

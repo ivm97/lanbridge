@@ -37,14 +37,14 @@ func TestStartRejectsMissingDataDir(t *testing.T) {
 	}
 }
 
-func TestStartRejectsMissingPeer(t *testing.T) {
-	eng := New(Options{
-		DataDir: t.TempDir(),
-		Address: "10.77.0.1/16",
-	})
-	err := eng.Start(context.Background())
-	if !errors.Is(err, ErrMissingPeer) {
-		t.Fatalf("got %v, want %v", err, ErrMissingPeer)
+func TestStartAllowsMissingPeer(t *testing.T) {
+	eng := New(NewOptions(
+		WithDataDir(t.TempDir()),
+		WithAddress("10.77.0.1/16"),
+	))
+	startOrSkip(t, eng, context.Background())
+	if err := eng.Stop(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -210,6 +210,84 @@ func TestReadUDPStopsOnClose(t *testing.T) {
 func TestReadUDPNilConn(t *testing.T) {
 	eng := New(testOptions(t))
 	eng.readUDP(nil, nil, 1380)
+}
+
+func TestReadUDPLearnsPeer(t *testing.T) {
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eng := New(testOptions(t))
+	eng.wg.Add(1)
+	go func() {
+		defer eng.wg.Done()
+		eng.readUDP(nil, conn, 1380)
+	}()
+
+	client, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		_ = conn.Close()
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	pkt := ipv4Packet(net.IPv4(10, 77, 0, 2), net.IPv4(10, 77, 0, 1))
+	if _, err := client.WriteToUDP(pkt, conn.LocalAddr().(*net.UDPAddr)); err != nil {
+		_ = conn.Close()
+		t.Fatal(err)
+	}
+
+	want := client.LocalAddr().(*net.UDPAddr).AddrPort()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if eng.peerAddr() == want {
+			_ = conn.Close()
+			eng.wg.Wait()
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	_ = conn.Close()
+	eng.wg.Wait()
+	t.Fatalf("peer = %v, want %v", eng.peerAddr(), want)
+}
+
+func TestReadUDPIgnoresInvalidPacketForPeer(t *testing.T) {
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eng := New(testOptions(t))
+	eng.wg.Add(1)
+	go func() {
+		defer eng.wg.Done()
+		eng.readUDP(nil, conn, 1380)
+	}()
+
+	client, err := net.DialUDP("udp", nil, conn.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		_ = conn.Close()
+		t.Fatal(err)
+	}
+	if _, err := client.Write([]byte("ping")); err != nil {
+		_ = client.Close()
+		_ = conn.Close()
+		t.Fatal(err)
+	}
+	_ = client.Close()
+	time.Sleep(50 * time.Millisecond)
+
+	if eng.peerAddr().IsValid() {
+		_ = conn.Close()
+		eng.wg.Wait()
+		t.Fatalf("peer learned from invalid packet: %v", eng.peerAddr())
+	}
+
+	_ = conn.Close()
+	eng.wg.Wait()
 }
 
 func TestStartCancelStopsEngine(t *testing.T) {
