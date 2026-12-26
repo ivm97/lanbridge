@@ -2,6 +2,7 @@ package lanbridge
 
 import (
 	"context"
+	"net"
 	"sync"
 
 	"github.com/ivm97/lanbridge/internal/tun"
@@ -16,6 +17,7 @@ type Engine struct {
 	cancel  context.CancelFunc
 	started bool
 	dev     *tun.Device
+	conn    *net.UDPConn
 }
 
 // New creates an Engine with the given options.

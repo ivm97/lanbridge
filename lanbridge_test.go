@@ -3,6 +3,7 @@ package lanbridge
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
 	"time"
 )
@@ -79,6 +80,58 @@ func TestStartAfterStop(t *testing.T) {
 	if err := eng.Stop(); err != nil {
 		t.Fatal(err)
 	}
+	startOrSkip(t, eng, context.Background())
+	if err := eng.Stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStartRejectsBusyUDPPort(t *testing.T) {
+	hold, err := net.ListenUDP("udp", &net.UDPAddr{Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Close()
+
+	port := hold.LocalAddr().(*net.UDPAddr).Port
+	eng := New(NewOptions(
+		WithDataDir(t.TempDir()),
+		WithAddress("10.77.0.1/16"),
+		WithListenPort(port),
+	))
+
+	err = eng.Start(context.Background())
+	if errors.Is(err, ErrTUNOpen) || errors.Is(err, ErrTUNConfig) {
+		t.Skip("TUN requires privileges")
+	}
+	if !errors.Is(err, ErrUDPListen) {
+		t.Fatalf("got %v, want %v", err, ErrUDPListen)
+	}
+}
+
+func TestStartStopReleasesUDPPort(t *testing.T) {
+	hold, err := net.ListenUDP("udp", &net.UDPAddr{Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := hold.LocalAddr().(*net.UDPAddr).Port
+	if err := hold.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := NewOptions(
+		WithDataDir(t.TempDir()),
+		WithAddress("10.77.0.1/16"),
+		WithListenPort(port),
+	)
+
+	eng := New(opts)
+	startOrSkip(t, eng, context.Background())
+	if err := eng.Stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	eng = New(opts)
 	startOrSkip(t, eng, context.Background())
 	if err := eng.Stop(); err != nil {
 		t.Fatal(err)

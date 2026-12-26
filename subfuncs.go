@@ -3,6 +3,7 @@ package lanbridge
 import (
 	"context"
 	"fmt"
+	"net"
 
 	"github.com/ivm97/lanbridge/internal/tun"
 )
@@ -34,6 +35,12 @@ func (e *Engine) close() error {
 		closeErr = e.dev.Close()
 		e.dev = nil
 	}
+	if e.conn != nil {
+		if err := e.conn.Close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
+		e.conn = nil
+	}
 
 	e.wg.Wait()
 	return closeErr
@@ -57,6 +64,13 @@ func (e *Engine) open(ctx context.Context) error {
 	}
 
 	e.dev = dev
+
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: e.opts.ListenPort})
+	if err != nil {
+		_ = e.close()
+		return fmt.Errorf("%w: %w", ErrUDPListen, err)
+	}
+	e.conn = conn
 
 	e.wg.Add(1)
 	go func(dev *tun.Device) {
