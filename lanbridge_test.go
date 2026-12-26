@@ -138,6 +138,53 @@ func TestStartStopReleasesUDPPort(t *testing.T) {
 	}
 }
 
+func TestReadUDPStopsOnClose(t *testing.T) {
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eng := New(testOptions(t))
+	eng.wg.Add(1)
+	go func() {
+		defer eng.wg.Done()
+		eng.readUDP(conn)
+	}()
+
+	client, err := net.DialUDP("udp", nil, conn.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		_ = conn.Close()
+		t.Fatal(err)
+	}
+	if _, err := client.Write([]byte("ping")); err != nil {
+		_ = client.Close()
+		_ = conn.Close()
+		t.Fatal(err)
+	}
+	_ = client.Close()
+
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		eng.wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("readUDP did not stop after close")
+	}
+}
+
+func TestReadUDPNilConn(t *testing.T) {
+	eng := New(testOptions(t))
+	eng.readUDP(nil)
+}
+
 func TestStartCancelStopsEngine(t *testing.T) {
 	eng := New(testOptions(t))
 	ctx, cancel := context.WithCancel(context.Background())

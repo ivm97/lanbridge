@@ -8,6 +8,8 @@ import (
 	"github.com/ivm97/lanbridge/internal/tun"
 )
 
+const maxUDPDatagram = 65535
+
 func (e *Engine) shutdown(fromStop bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -71,12 +73,18 @@ func (e *Engine) open(ctx context.Context) error {
 		return fmt.Errorf("%w: %w", ErrUDPListen, err)
 	}
 	e.conn = conn
+	_ = conn.SetReadBuffer(1 << 20)
+	_ = conn.SetWriteBuffer(1 << 20)
 
-	e.wg.Add(1)
+	e.wg.Add(2)
 	go func(dev *tun.Device) {
 		defer e.wg.Done()
 		e.readTUN(dev)
 	}(dev)
+	go func(conn *net.UDPConn) {
+		defer e.wg.Done()
+		e.readUDP(conn)
+	}(conn)
 
 	return nil
 }
@@ -102,5 +110,24 @@ func (e *Engine) readTUN(dev *tun.Device) {
 			}
 			_ = dst
 		}
+	}
+}
+
+func (e *Engine) readUDP(conn *net.UDPConn) {
+	if conn == nil {
+		return
+	}
+
+	buf := make([]byte, maxUDPDatagram)
+	for {
+		n, _, err := conn.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			return
+		}
+		if n <= 0 || n > len(buf) {
+			continue
+		}
+		pkt := buf[:n]
+		_ = pkt
 	}
 }
