@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 
 	"github.com/ivm97/lanbridge/internal/tun"
 )
@@ -31,6 +32,8 @@ func (e *Engine) close() error {
 
 	e.started = false
 	e.cancel, e.ctx = nil, nil
+	e.peer = netip.AddrPort{}
+	e.local = nil
 
 	var closeErr error
 	if e.dev != nil {
@@ -51,10 +54,28 @@ func (e *Engine) close() error {
 func (e *Engine) open(ctx context.Context) error {
 	e.ctx, e.cancel = context.WithCancel(ctx)
 
+	peer, err := resolvePeer(e.opts.Peer)
+	if err != nil {
+		e.cancel()
+		e.cancel, e.ctx = nil, nil
+		return fmt.Errorf("%w: %w", ErrPeerResolve, err)
+	}
+	e.peer = peer
+
+	ip, _, err := net.ParseCIDR(e.opts.Address)
+	if err != nil {
+		e.cancel()
+		e.cancel, e.ctx = nil, nil
+		return ErrInvalidAddress
+	}
+	e.local = ip
+
 	dev, err := tun.Open(e.opts.Interface, e.opts.MTU)
 	if err != nil {
 		e.cancel()
 		e.cancel, e.ctx = nil, nil
+		e.peer = netip.AddrPort{}
+		e.local = nil
 		return fmt.Errorf("%w: %w", ErrTUNOpen, err)
 	}
 
@@ -62,6 +83,8 @@ func (e *Engine) open(ctx context.Context) error {
 		_ = dev.Close()
 		e.cancel()
 		e.cancel, e.ctx = nil, nil
+		e.peer = netip.AddrPort{}
+		e.local = nil
 		return fmt.Errorf("%w: %w", ErrTUNConfig, err)
 	}
 
@@ -77,20 +100,33 @@ func (e *Engine) open(ctx context.Context) error {
 	_ = conn.SetWriteBuffer(1 << 20)
 
 	e.wg.Add(2)
-	go func(dev *tun.Device) {
+	go func(dev *tun.Device, conn *net.UDPConn, peer netip.AddrPort, local net.IP, mtu int) {
 		defer e.wg.Done()
-		e.readTUN(dev)
-	}(dev)
-	go func(conn *net.UDPConn) {
+		e.readTUN(dev, conn, peer, local, mtu)
+	}(dev, conn, e.peer, e.local, e.opts.MTU)
+	go func(dev *tun.Device, conn *net.UDPConn, mtu int) {
 		defer e.wg.Done()
-		e.readUDP(conn)
-	}(conn)
+		e.readUDP(dev, conn, mtu)
+	}(dev, conn, e.opts.MTU)
 
 	return nil
 }
 
-func (e *Engine) readTUN(dev *tun.Device) {
-	rb := newTUNReadBuf(dev.BatchSize(), e.opts.MTU)
+func resolvePeer(peer string) (netip.AddrPort, error) {
+	addr, err := net.ResolveUDPAddr("udp", peer)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	return addr.AddrPort(), nil
+}
+
+func (e *Engine) readTUN(dev *tun.Device, conn *net.UDPConn, peer netip.AddrPort, local net.IP, mtu int) {
+	if dev == nil || conn == nil || !peer.IsValid() {
+		return
+	}
+
+	rb := newTUNReadBuf(dev.BatchSize(), mtu)
+	send := make([]byte, mtu)
 
 	for {
 		n, err := dev.Read(rb.bufs, rb.sizes, rb.offset)
@@ -108,26 +144,45 @@ func (e *Engine) readTUN(dev *tun.Device) {
 			if !ok {
 				continue
 			}
-			_ = dst
+			if local != nil && dst.Equal(local) {
+				continue
+			}
+			if len(pkt) > len(send) {
+				continue
+			}
+
+			copied := copy(send, pkt)
+			_, _ = conn.WriteToUDPAddrPort(send[:copied], peer)
 		}
 	}
 }
 
-func (e *Engine) readUDP(conn *net.UDPConn) {
+func (e *Engine) readUDP(dev *tun.Device, conn *net.UDPConn, mtu int) {
 	if conn == nil {
 		return
 	}
 
 	buf := make([]byte, maxUDPDatagram)
+	out := make([]byte, tunReadOffset+mtu)
+
 	for {
 		n, _, err := conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
 			return
 		}
-		if n <= 0 || n > len(buf) {
+		if n <= 0 || n > mtu || n > len(buf) {
 			continue
 		}
+
 		pkt := buf[:n]
-		_ = pkt
+		if _, ok := ipDst(pkt); !ok {
+			continue
+		}
+		if dev == nil {
+			continue
+		}
+
+		copy(out[tunReadOffset:], pkt)
+		_, _ = dev.Write([][]byte{out[:tunReadOffset+n]}, tunReadOffset)
 	}
 }

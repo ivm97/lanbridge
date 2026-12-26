@@ -15,6 +15,7 @@ type Options struct {
 	Address    string
 	MTU        int
 	ListenPort int
+	Peer       string
 }
 
 // Options
@@ -47,6 +48,12 @@ func WithMTU(mtu int) Option {
 func WithListenPort(port int) Option {
 	return func(o *Options) {
 		o.ListenPort = port
+	}
+}
+
+func WithPeer(peer string) Option {
+	return func(o *Options) {
+		o.Peer = peer
 	}
 }
 
@@ -107,6 +114,24 @@ func (o *Options) validate() error {
 	if o.ListenPort < 1 || o.ListenPort > 65535 {
 		return ErrInvalidListenPort
 	}
+	if o.Peer == "" {
+		return ErrMissingPeer
+	}
+	if err := validatePeer(o.Peer); err != nil {
+		return err
+	}
 
+	return nil
+}
+
+func validatePeer(peer string) error {
+	host, port, err := net.SplitHostPort(peer)
+	if err != nil || host == "" {
+		return ErrInvalidPeer
+	}
+	n, err := net.LookupPort("udp", port)
+	if err != nil || n < 1 || n > 65535 {
+		return ErrInvalidPeer
+	}
 	return nil
 }

@@ -13,6 +13,7 @@ func testOptions(t *testing.T) Options {
 	return NewOptions(
 		WithDataDir(t.TempDir()),
 		WithAddress("10.77.0.1/16"),
+		WithPeer("127.0.0.1:9"),
 	)
 }
 
@@ -29,10 +30,33 @@ func startOrSkip(t *testing.T, eng *Engine, ctx context.Context) {
 }
 
 func TestStartRejectsMissingDataDir(t *testing.T) {
-	eng := New(Options{Address: "10.77.0.1/16"})
+	eng := New(Options{Address: "10.77.0.1/16", Peer: "127.0.0.1:9"})
 	err := eng.Start(context.Background())
 	if !errors.Is(err, ErrMissingDataDir) {
 		t.Fatalf("got %v, want %v", err, ErrMissingDataDir)
+	}
+}
+
+func TestStartRejectsMissingPeer(t *testing.T) {
+	eng := New(Options{
+		DataDir: t.TempDir(),
+		Address: "10.77.0.1/16",
+	})
+	err := eng.Start(context.Background())
+	if !errors.Is(err, ErrMissingPeer) {
+		t.Fatalf("got %v, want %v", err, ErrMissingPeer)
+	}
+}
+
+func TestStartRejectsInvalidPeer(t *testing.T) {
+	eng := New(Options{
+		DataDir: t.TempDir(),
+		Address: "10.77.0.1/16",
+		Peer:    "not-a-peer",
+	})
+	err := eng.Start(context.Background())
+	if !errors.Is(err, ErrInvalidPeer) {
+		t.Fatalf("got %v, want %v", err, ErrInvalidPeer)
 	}
 }
 
@@ -40,6 +64,7 @@ func TestStartRejectsInvalidAddress(t *testing.T) {
 	eng := New(Options{
 		DataDir: t.TempDir(),
 		Address: "not-a-cidr",
+		Peer:    "127.0.0.1:9",
 	})
 	err := eng.Start(context.Background())
 	if !errors.Is(err, ErrInvalidAddress) {
@@ -98,6 +123,7 @@ func TestStartRejectsBusyUDPPort(t *testing.T) {
 		WithDataDir(t.TempDir()),
 		WithAddress("10.77.0.1/16"),
 		WithListenPort(port),
+		WithPeer("127.0.0.1:9"),
 	))
 
 	err = eng.Start(context.Background())
@@ -123,6 +149,7 @@ func TestStartStopReleasesUDPPort(t *testing.T) {
 		WithDataDir(t.TempDir()),
 		WithAddress("10.77.0.1/16"),
 		WithListenPort(port),
+		WithPeer("127.0.0.1:9"),
 	)
 
 	eng := New(opts)
@@ -148,7 +175,7 @@ func TestReadUDPStopsOnClose(t *testing.T) {
 	eng.wg.Add(1)
 	go func() {
 		defer eng.wg.Done()
-		eng.readUDP(conn)
+		eng.readUDP(nil, conn, 1380)
 	}()
 
 	client, err := net.DialUDP("udp", nil, conn.LocalAddr().(*net.UDPAddr))
@@ -182,7 +209,7 @@ func TestReadUDPStopsOnClose(t *testing.T) {
 
 func TestReadUDPNilConn(t *testing.T) {
 	eng := New(testOptions(t))
-	eng.readUDP(nil)
+	eng.readUDP(nil, nil, 1380)
 }
 
 func TestStartCancelStopsEngine(t *testing.T) {

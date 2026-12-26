@@ -3,6 +3,7 @@ package lanbridge
 import (
 	"context"
 	"net"
+	"net/netip"
 	"sync"
 
 	"github.com/ivm97/lanbridge/internal/tun"
@@ -18,6 +19,8 @@ type Engine struct {
 	started bool
 	dev     *tun.Device
 	conn    *net.UDPConn
+	peer    netip.AddrPort
+	local   net.IP
 }
 
 // New creates an Engine with the given options.
