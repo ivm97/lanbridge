@@ -14,6 +14,18 @@ func testOptions(t *testing.T) Options {
 	)
 }
 
+func startOrSkip(t *testing.T, eng *Engine, ctx context.Context) {
+	t.Helper()
+	err := eng.Start(ctx)
+	if err == nil {
+		return
+	}
+	if errors.Is(err, ErrTUNOpen) || errors.Is(err, ErrTUNConfig) {
+		t.Skip("TUN requires privileges")
+	}
+	t.Fatal(err)
+}
+
 func TestStartRejectsMissingDataDir(t *testing.T) {
 	eng := New(Options{Address: "10.77.0.1/16"})
 	err := eng.Start(context.Background())
@@ -35,9 +47,7 @@ func TestStartRejectsInvalidAddress(t *testing.T) {
 
 func TestStartStop(t *testing.T) {
 	eng := New(testOptions(t))
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	startOrSkip(t, eng, context.Background())
 	if err := eng.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -45,9 +55,7 @@ func TestStartStop(t *testing.T) {
 
 func TestStartAlreadyStarted(t *testing.T) {
 	eng := New(testOptions(t))
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	startOrSkip(t, eng, context.Background())
 	t.Cleanup(func() { _ = eng.Stop() })
 
 	err := eng.Start(context.Background())
@@ -66,15 +74,11 @@ func TestStopNotStarted(t *testing.T) {
 
 func TestStartAfterStop(t *testing.T) {
 	eng := New(testOptions(t))
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	startOrSkip(t, eng, context.Background())
 	if err := eng.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	startOrSkip(t, eng, context.Background())
 	if err := eng.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -83,9 +87,7 @@ func TestStartAfterStop(t *testing.T) {
 func TestStartCancelStopsRuntimeContext(t *testing.T) {
 	eng := New(testOptions(t))
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := eng.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	startOrSkip(t, eng, ctx)
 	t.Cleanup(func() { _ = eng.Stop() })
 
 	cancel()
