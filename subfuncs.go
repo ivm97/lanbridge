@@ -77,11 +77,16 @@ func (e *Engine) readTUN(dev *tun.Device) {
 		}
 
 		for i := 0; i < n; i++ {
-			packet := rb.packet(i)
-			if packet == nil {
+			pkt := rb.packet(i)
+			if pkt == nil {
 				continue
 			}
-			_ = packet
+
+			dst, ok := ipDst(pkt)
+			if !ok {
+				continue
+			}
+			_ = dst
 		}
 	}
 }
