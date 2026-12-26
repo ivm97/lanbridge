@@ -3,6 +3,8 @@ package lanbridge
 import (
 	"context"
 	"sync"
+
+	"github.com/ivm97/lanbridge/internal/tun"
 )
 
 // Engine runs the virtual LAN runtime.
@@ -12,6 +14,7 @@ type Engine struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	started bool
+	dev     *tun.Device
 }
 
 // New creates an Engine with the given options.
@@ -33,10 +36,11 @@ func (e *Engine) Start(ctx context.Context) error {
 		return err
 	}
 
-	e.ctx, e.cancel = context.WithCancel(ctx)
+	if err := e.open(ctx); err != nil {
+		return err
+	}
 
 	e.started = true
-
 	return nil
 }
 
@@ -48,12 +52,9 @@ func (e *Engine) Stop() error {
 		return ErrNotStarted
 	}
 
-	if e.cancel != nil {
-		e.cancel()
+	if err := e.close(); err != nil {
+		return err
 	}
-
-	e.started = false
-	e.cancel, e.ctx = nil, nil
 
 	return nil
 
