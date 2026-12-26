@@ -22,7 +22,11 @@ func (e *Engine) shutdown(fromStop bool) error {
 		return nil
 	}
 
-	return e.close()
+	err := e.close()
+	if err != nil {
+		e.lastErr = err
+	}
+	return err
 }
 
 func (e *Engine) close() error {
@@ -34,6 +38,7 @@ func (e *Engine) close() error {
 	e.cancel, e.ctx = nil, nil
 	e.setPeer(netip.AddrPort{})
 	e.local = nil
+	e.iface = ""
 
 	var closeErr error
 	if e.dev != nil {
@@ -91,6 +96,13 @@ func (e *Engine) open(ctx context.Context) error {
 	}
 
 	e.dev = dev
+
+	name, err := dev.Name()
+	if err != nil {
+		_ = e.close()
+		return fmt.Errorf("%w: %w", ErrTUNConfig, err)
+	}
+	e.iface = name
 
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: e.opts.ListenPort})
 	if err != nil {

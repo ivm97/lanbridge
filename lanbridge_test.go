@@ -290,6 +290,62 @@ func TestReadUDPIgnoresInvalidPacketForPeer(t *testing.T) {
 	eng.wg.Wait()
 }
 
+func TestStatusBeforeStart(t *testing.T) {
+	eng := New(testOptions(t))
+	st := eng.Status()
+	if st.Started {
+		t.Fatal("expected stopped status")
+	}
+	if st.Address != "10.77.0.1/16" {
+		t.Fatalf("address = %q", st.Address)
+	}
+	if st.ListenPort != defaultListenPort {
+		t.Fatalf("port = %d", st.ListenPort)
+	}
+	if st.PeerReady {
+		t.Fatal("peer should not be ready")
+	}
+}
+
+func TestStatusAfterStartStop(t *testing.T) {
+	eng := New(testOptions(t))
+	startOrSkip(t, eng, context.Background())
+
+	st := eng.Status()
+	if !st.Started {
+		t.Fatal("expected started status")
+	}
+	if st.Interface == "" {
+		t.Fatal("expected interface name")
+	}
+	if st.Address != "10.77.0.1/16" {
+		t.Fatalf("address = %q", st.Address)
+	}
+	if !st.PeerReady || st.Peer == "" {
+		t.Fatal("expected configured peer")
+	}
+
+	if err := eng.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	st = eng.Status()
+	if st.Started {
+		t.Fatal("expected stopped status")
+	}
+	if st.PeerReady {
+		t.Fatal("peer should be cleared")
+	}
+}
+
+func TestStatusRecordsStartError(t *testing.T) {
+	eng := New(Options{Address: "10.77.0.1/16"})
+	_ = eng.Start(context.Background())
+	st := eng.Status()
+	if !errors.Is(st.LastError, ErrMissingDataDir) {
+		t.Fatalf("last error = %v", st.LastError)
+	}
+}
+
 func TestStartCancelStopsEngine(t *testing.T) {
 	eng := New(testOptions(t))
 	ctx, cancel := context.WithCancel(context.Background())
