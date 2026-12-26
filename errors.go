@@ -15,4 +15,6 @@ var (
 	ErrTUNOpen           = errors.New("lanbridge: failed to open tun")
 	ErrTUNConfig         = errors.New("lanbridge: failed to configure tun")
 	ErrUDPListen         = errors.New("lanbridge: failed to listen udp")
+	ErrTUNRead           = errors.New("lanbridge: failed to read tun")
+	ErrUDPRead           = errors.New("lanbridge: failed to read udp")
 )

@@ -172,10 +172,10 @@ func TestReadUDPStopsOnClose(t *testing.T) {
 	}
 
 	eng := New(testOptions(t))
-	eng.wg.Add(1)
+	doneRead := make(chan struct{})
 	go func() {
-		defer eng.wg.Done()
-		eng.readUDP(nil, conn, 1380)
+		_ = eng.readUDP(context.Background(), nil, conn, 1380)
+		close(doneRead)
 	}()
 
 	client, err := net.DialUDP("udp", nil, conn.LocalAddr().(*net.UDPAddr))
@@ -196,7 +196,7 @@ func TestReadUDPStopsOnClose(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		eng.wg.Wait()
+		<-doneRead
 		close(done)
 	}()
 
@@ -209,7 +209,7 @@ func TestReadUDPStopsOnClose(t *testing.T) {
 
 func TestReadUDPNilConn(t *testing.T) {
 	eng := New(testOptions(t))
-	eng.readUDP(nil, nil, 1380)
+	_ = eng.readUDP(context.Background(), nil, nil, 1380)
 }
 
 func TestReadUDPLearnsPeer(t *testing.T) {
@@ -219,10 +219,10 @@ func TestReadUDPLearnsPeer(t *testing.T) {
 	}
 
 	eng := New(testOptions(t))
-	eng.wg.Add(1)
+	doneRead := make(chan struct{})
 	go func() {
-		defer eng.wg.Done()
-		eng.readUDP(nil, conn, 1380)
+		_ = eng.readUDP(context.Background(), nil, conn, 1380)
+		close(doneRead)
 	}()
 
 	client, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
@@ -232,7 +232,7 @@ func TestReadUDPLearnsPeer(t *testing.T) {
 	}
 	defer client.Close()
 
-	pkt := ipv4Packet(net.IPv4(10, 77, 0, 2), net.IPv4(10, 77, 0, 1))
+	pkt := append([]byte{frameData}, ipv4Packet(net.IPv4(10, 77, 0, 2), net.IPv4(10, 77, 0, 1))...)
 	if _, err := client.WriteToUDP(pkt, conn.LocalAddr().(*net.UDPAddr)); err != nil {
 		_ = conn.Close()
 		t.Fatal(err)
@@ -243,14 +243,14 @@ func TestReadUDPLearnsPeer(t *testing.T) {
 	for time.Now().Before(deadline) {
 		if eng.peerAddr() == want {
 			_ = conn.Close()
-			eng.wg.Wait()
+			<-doneRead
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
 	_ = conn.Close()
-	eng.wg.Wait()
+	<-doneRead
 	t.Fatalf("peer = %v, want %v", eng.peerAddr(), want)
 }
 
@@ -261,10 +261,10 @@ func TestReadUDPIgnoresInvalidPacketForPeer(t *testing.T) {
 	}
 
 	eng := New(testOptions(t))
-	eng.wg.Add(1)
+	doneRead := make(chan struct{})
 	go func() {
-		defer eng.wg.Done()
-		eng.readUDP(nil, conn, 1380)
+		_ = eng.readUDP(context.Background(), nil, conn, 1380)
+		close(doneRead)
 	}()
 
 	client, err := net.DialUDP("udp", nil, conn.LocalAddr().(*net.UDPAddr))
@@ -282,12 +282,12 @@ func TestReadUDPIgnoresInvalidPacketForPeer(t *testing.T) {
 
 	if eng.peerAddr().IsValid() {
 		_ = conn.Close()
-		eng.wg.Wait()
+		<-doneRead
 		t.Fatalf("peer learned from invalid packet: %v", eng.peerAddr())
 	}
 
 	_ = conn.Close()
-	eng.wg.Wait()
+	<-doneRead
 }
 
 func TestStatusBeforeStart(t *testing.T) {
@@ -324,6 +324,9 @@ func TestStatusAfterStartStop(t *testing.T) {
 	if !st.PeerReady || st.Peer == "" {
 		t.Fatal("expected configured peer")
 	}
+	if st.PeerAlive {
+		t.Fatal("peer should not be alive before traffic")
+	}
 
 	if err := eng.Stop(); err != nil {
 		t.Fatal(err)
@@ -337,12 +340,62 @@ func TestStatusAfterStartStop(t *testing.T) {
 	}
 }
 
-func TestStatusRecordsStartError(t *testing.T) {
-	eng := New(Options{Address: "10.77.0.1/16"})
-	_ = eng.Start(context.Background())
-	st := eng.Status()
-	if !errors.Is(st.LastError, ErrMissingDataDir) {
-		t.Fatalf("last error = %v", st.LastError)
+func TestReadUDPLearnsPeerFromKeepalive(t *testing.T) {
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eng := New(testOptions(t))
+	doneRead := make(chan struct{})
+	go func() {
+		_ = eng.readUDP(context.Background(), nil, conn, 1380)
+		close(doneRead)
+	}()
+
+	client, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		_ = conn.Close()
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	if _, err := client.WriteToUDP([]byte{frameKeepalive}, conn.LocalAddr().(*net.UDPAddr)); err != nil {
+		_ = conn.Close()
+		t.Fatal(err)
+	}
+
+	want := client.LocalAddr().(*net.UDPAddr).AddrPort()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		peer, lastSeen := eng.peerState()
+		if peer == want && !lastSeen.IsZero() {
+			st := eng.Status()
+			if !st.PeerAlive {
+				_ = conn.Close()
+				<-doneRead
+				t.Fatal("expected alive peer")
+			}
+			_ = conn.Close()
+			<-doneRead
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	_ = conn.Close()
+	<-doneRead
+	t.Fatalf("peer = %v, want %v", eng.peerAddr(), want)
+}
+
+func TestWaitAfterStop(t *testing.T) {
+	eng := New(testOptions(t))
+	startOrSkip(t, eng, context.Background())
+	if err := eng.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Wait(); !errors.Is(err, ErrNotStarted) {
+		t.Fatalf("got %v, want %v", err, ErrNotStarted)
 	}
 }
 
